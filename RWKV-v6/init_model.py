@@ -4,7 +4,7 @@ import torch
 from src.model import RWKV 
 
 def init_model(
-        layers, embedding_size, vocab_size, output_model_path, 
+        layers, embedding_size, vocab_size, head_size, output_model_path, 
         skip_if_exists=False, safe_init=False, emb_scale=0.0001
         # existing_model_path=None
         ):
@@ -14,6 +14,7 @@ def init_model(
     print(f'Embedding size: {embedding_size}')
     print(f'Output model path: {output_model_path}')
     print(f'Vocab size: {vocab_size}')
+    print(f'Head size: {head_size}')
     print(f'Emb scale: {emb_scale}')
     # print(f'Existing model path: {existing_model_path}')
     print(f'Note: this process takes a significant time (and ram) for large models')
@@ -36,7 +37,7 @@ def init_model(
     # Setup the RWKV model, with the special init_model str
     # this disable the loading of the init model file
     model = RWKV(n_layer=layers, 
-                 n_embd=embedding_size, vocab_size=vocab_size, 
+                 n_embd=embedding_size, vocab_size=vocab_size, head_size=head_size,
                  load_model=".//<#|=@%!$init_model$!%@=|#>//.",
                  ctx_len=1)
     model_state_dict = model.state_dict()
@@ -106,6 +107,7 @@ def main():
     parser = argparse.ArgumentParser(description='CLI tool for RWKV model initialization')
     parser.add_argument('--n_layer', type=int, help='Number of layers')
     parser.add_argument('--n_embd',  type=int, help='Embedding size')
+    parser.add_argument('--head_size',  type=int, help='head size')
     parser.add_argument('--vocab_size', type=str, help="Vocab size for the model as an int, alternativey use 'neox' or 'world' if using their respective tokenizer", default="neox")
     parser.add_argument('--skip-if-exists', type=bool, action=argparse.BooleanOptionalAction, default=False, help='Skip the init if the model already exists, enables --safe-init if set')
     parser.add_argument('--safe-init', type=bool, action=argparse.BooleanOptionalAction, default=False, help='Init in safe mode, where the model is first init as a tmp file, before overwritting/moving to the output path')
@@ -128,7 +130,7 @@ def main():
         vocab_size = int(vocab_size)
 
     init_model(
-        args.n_layer, args.n_embd, vocab_size, args.output_model_path, 
+        args.n_layer, args.n_embd, vocab_size,args.head_size, args.output_model_path, 
         skip_if_exists=args.skip_if_exists, safe_init=args.safe_init,
         emb_scale=args.emb_scale
     ) #, args.existing_model_path

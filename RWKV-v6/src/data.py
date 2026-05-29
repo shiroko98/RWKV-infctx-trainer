@@ -278,7 +278,8 @@ def prepare_data_static(
             #--------------------------------
             load_dataset_params = {
                 'path': kargs["source"],
-                'num_proc': num_cpus
+                'num_proc': num_cpus,
+                'data_files': "**"
             }
 
             # Handle advance params (if set)
@@ -521,23 +522,23 @@ def prepare_data_static(
                                     attention_mask += suffix['attention_mask']
                     
                     elif kargs['conversation_format'] == 'sender':
-                        for i in range(len(conversation)):
-                            turn = conversation[i]
-                            sender = turn[kargs['conversation_sender_key']]
+                        for i in range(len(conversation)): # {}里面有除了role和content的东西没问题
+                            turn = conversation[i] # []里面的其中一个{}
+                            sender = turn[kargs['conversation_sender_key']] #   conversation_sender_key: 'role'， send就是role的value
                                 
-                            for key, value in kargs['conversation_input_key_map'].items():
+                            for key, value in kargs['conversation_input_key_map'].items(): # {'content': "{sender}: "}， key = content, value = {sender}: 
                                 if key in turn:
                                     # lets get the prefix for this key
                                     prefix = conversation_prefix_encoding_map[key][sender] if sender in conversation_prefix_encoding_map[key] else None
 
-                                    # Add the prefix
+                                    # Add the prefix (role的token表示)
                                     if prefix is not None:
                                         input_ids += prefix['input_ids']
                                         token_type_ids += prefix['token_type_ids']
-                                        attention_mask += prefix['attention_mask']
+                                        attention_mask += prefix['attention_mask'] # user: 这个没有被mask掉
 
                                     # Tokenize the column
-                                    column_encodings = encodeTokens(turn[key])
+                                    column_encodings = encodeTokens(turn[key]) # content的内容
 
                                     # Add the column
                                     input_ids += column_encodings['input_ids']
@@ -555,12 +556,12 @@ def prepare_data_static(
                                     if suffix is not None:
                                         input_ids += suffix['input_ids']
                                         token_type_ids += suffix['token_type_ids']
-                                        attention_mask += suffix['attention_mask']
+                                        attention_mask += suffix['attention_mask'] # 这个地方的逻辑对不对，mask掉的content后面的suffix的\n\n是否要学习？现在是[1]
 
                     if len(input_ids) > 0  and conversation_end_of_conversation_token is not None:
                         input_ids += conversation_end_of_conversation_token['input_ids']
                         token_type_ids += conversation_end_of_conversation_token['token_type_ids']
-                        attention_mask += conversation_end_of_conversation_token['attention_mask']
+                        attention_mask += conversation_end_of_conversation_token['attention_mask'] # 这里在句子末尾加了第2个\n\n, 所以实际是 \n\n (文本里的) + eos(并没有加进去) + \n\n (suffix)，在多轮的最后 + \n\n(conversation_end_of_conversation)
 
                     return {
                         'input_ids': input_ids,
@@ -677,7 +678,7 @@ def prepare_data_static(
                 raise ValueError('Invalid dataset format, must contain either the configured "multi column" or prompt/completion or text')
 
             # Map the dataset to the tokenizer, removing the old text column
-            src_dataset = src_dataset.map(map_tokenizer, batched=False, num_proc=num_cpus)
+            src_dataset = src_dataset.map(map_tokenizer, batched=False, num_proc=num_cpus) # 这里记得改回来num_proc=num_cpus
             
         # =====================================================
 
@@ -780,9 +781,13 @@ def prepare_data_static(
             # dataset and text_rechunk_force is enabled
             if kargs["source"] != "text" and kargs["text_rechunk_force"]:
                 rechunking_happened = True
+                # src_dataset = src_dataset.map(rechunk_text, batched=True, 
+                #                             batch_size=min(text_rechunk_size*8, processing_max_batch_size),
+                #                             num_proc=num_cpus)
                 src_dataset = src_dataset.map(rechunk_text, batched=True, 
-                                            batch_size=min(text_rechunk_size*8, processing_max_batch_size),
-                                            num_proc=num_cpus)
+                                                batch_size=min(text_rechunk_size, processing_max_batch_size),
+                                                writer_batch_size=text_rechunk_size,
+                                                num_proc=num_cpus)
 
         # Check if the dataset does not have a test split
         # and if so, perform the split
@@ -815,7 +820,7 @@ def prepare_data_static(
         # this is done by merging multiple dataset samples, with a 0 token in between
         # to form a single dataset sample of the desired size
         #
-        # The longest dattaset sample (below the pack size) will be appended with the shortest
+        # The longest dartaset sample (below the pack size) will be appended with the shortest
         # dataset samples, until the desired pack size is reached. With the process 
         # repeated for all samples
         #
@@ -868,7 +873,7 @@ def prepare_data_static(
                     mask_arr.append(x["attention_mask"][i])
                     sample_len_arr.append([x["sample_length"][i]])
 
-                    # Keep the chunk count in sync
+                    # Keep the chunk count in sync # 计算此块的最大长度，这个长度可以超过packing_chunksize，可以是它的倍数
                     batchset_chunksize[0] = max( 
                         math.ceil( max(x["sample_length"][i],packing_min_ctx_len) / packing_chunksize ) * packing_chunksize, 
                         batchset_chunksize[0] 
@@ -885,7 +890,7 @@ def prepare_data_static(
                         # Get the current set chunk size
                         current_set_chunk_size = batchset_chunksize[j]
                         
-                        # Iterate existing samples for the chunk
+                        # Iterate existing samples for the chunk 这个地方实现的是分块（按照packing_chunksize分）储存，即将id_arr分成packing_chunksize块，每个块有自己的最大chunk_size，然后进行更新append
                         for k in range( j * packing_chunksize, min((j+1) * packing_chunksize, len(id_arr))):
                             # Get the existing record length
                             existing_record_len = len(id_arr[k])
@@ -920,10 +925,10 @@ def prepare_data_static(
                     batchset_id = math.floor( len(id_arr) / packing_chunksize )
                     updated_chunksize = max( math.ceil( x["sample_length"][i] / packing_chunksize ) * packing_chunksize, packing_min_ctx_len )
 
-                    if batchset_id >= len(batchset_chunksize):
+                    if batchset_id >= len(batchset_chunksize): # 如果有出现新块，则更新最新一块batchset的最大长度
                         batchset_chunksize.append(updated_chunksize)
                     else:
-                        batchset_chunksize[batchset_id] = max(updated_chunksize, batchset_chunksize[batchset_id])
+                        batchset_chunksize[batchset_id] = max(updated_chunksize, batchset_chunksize[batchset_id]) # 否则，则只更新此块的最大长度
 
                 # Prepare and return the output object
                 ret = {
@@ -935,7 +940,7 @@ def prepare_data_static(
                 return ret
 
             # Shuffle the dataset if needed
-            if not kargs["packing_in_sequence"]:
+            if not kargs["packing_in_sequence"]: # 这个参数会按照原数据集顺序packing，设置为false则会打乱
                 src_dataset['train'] = src_dataset['train'].shuffle(seed=101)
 
             # Perform the dataset packing

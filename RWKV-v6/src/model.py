@@ -76,7 +76,7 @@ class BlockStateList:
 
 class Block(JITModClass):
 
-    def __init__(self, layer_id, n_layer, n_embd, n_head, head_size, dropout, dim_att, dim_ffn):
+    def __init__(self, layer_id, n_layer, n_embd, n_head, head_size, ctx_len, dropout, dim_att, dim_ffn):
         super().__init__()
         self.layer_id = layer_id
 
@@ -88,7 +88,7 @@ class Block(JITModClass):
         else:
             self.ln0 = nn.Identity()
 
-        self.att = RWKV_TimeMix6_0(layer_id, n_layer, n_embd, n_head, head_size, dim_att)
+        self.att = RWKV_TimeMix6_0(layer_id, n_layer, n_embd, n_head, head_size, dim_att, max_ctx_len=ctx_len)
         self.ffn = RWKV_ChannelMix6_0(layer_id, n_layer, n_embd, dim_ffn)
 
         # Setup droupout at block level
@@ -169,7 +169,8 @@ class RWKV(L.LightningModule):
                  n_layer: int = -1,
                  vocab_size: int = -1,
                  # Context length size for the model
-                 ctx_len: int = 2048,
+                 ctx_len: int = 4096,
+                 head_size: int = 64,
                  # Context length schedule
                  ctx_len_cutoffs: List[int] = [],
                  ctx_len_warmup_steps: List[int] = [],
@@ -314,7 +315,7 @@ class RWKV(L.LightningModule):
         self.dim_ffn = dim_ffn
 
         # Compute the RWKV-v5 n_head / headsize
-        head_size = 64
+        # head_size = 64
         self.head_size = head_size
         self.head_size_divisor = 8
 
@@ -347,7 +348,7 @@ class RWKV(L.LightningModule):
         #      is_python_module=False)
 
         self.blocks = nn.ModuleList([
-            Block(i, n_layer, n_embd, n_head, head_size, dropout, dim_att, dim_ffn) for i in range(n_layer)
+            Block(i, n_layer, n_embd, n_head, head_size, ctx_len, dropout, dim_att, dim_ffn) for i in range(n_layer)
         ])
 
         self.ln_out = nn.LayerNorm(n_embd)
@@ -359,6 +360,7 @@ class RWKV(L.LightningModule):
 
         # load the state, and GC the original cpu copy
         if model_weights != None:
+            print(f"self.n_head: {self.n_head}, self.head_size: {self.head_size}, self.dim_att:{self.dim_att}, self.dim_ffn: {self.dim_ffn}")
             self.load_state_dict(model_weights)
             del model_weights
             gc.collect()
@@ -660,7 +662,6 @@ class RWKV(L.LightningModule):
 
         ## The output X token
         output_x = x
-
         ########
         ### Non forking block loop
         #######
@@ -784,7 +785,6 @@ class RWKV(L.LightningModule):
         # Final layernorm and head output
         output_x = self.ln_out(output_x)
         output_x = self.head(output_x)
-
         return output_x, new_states.shift_states, new_states.wkv_states
 
     #
@@ -1346,6 +1346,9 @@ class RWKV(L.LightningModule):
                 'batchidx': batch_idx
             }
 
+            # print("trainer/learning_rate: ", self.trainer.optimizers[0].param_groups[0]['lr'])
+            # print('train/data_loss: ', sampling_loss)
+
             # Consolidated logging
             if self.consolidated_logging:
                 # Prepare the floating tensor values, containing the total kTokens, batch kTokens, data_loss, and learn_loss
@@ -1394,7 +1397,7 @@ class RWKV(L.LightningModule):
             if wandb.run is not None:
                 wandb.log(logobj)
             
-            margs = metrics.MetricArgs(idx, None, None, targets, avg_learn_loss)
+            margs = metrics.MetricArgs(idx, None, None, targets, torch.tensor(avg_learn_loss,device=sync_tensor.device))
             for metric in self.metrics.values():
                 metric.update(margs)
             if (batch_idx + 1) % self.trainer.accumulate_grad_batches == 0 and (self.trainer.global_step + 1) % self.trainer.log_every_n_steps == 0:
