@@ -58,9 +58,10 @@ def prepare_data_static(
         tokenizer: str = "world",
         autoTokenizer = None,
 
-        # Add <|endoftext|> string token to the world tokenizer, at index 0
-        # this was missing from the original world trie_tokenizer
+        # Optionally remap <|endoftext|> to a target token id for world tokenizer
         world_add_endoftext_token: bool = True,
+        world_vocab_file: str = "./rwkv_vocab_v20250609_compat.txt",
+        world_endoftext_token_id: int = 65532,
 
         # ---
         # HF dataset conversion helpers
@@ -376,7 +377,12 @@ def prepare_data_static(
                         type_arr = []
                         mask_arr = []
                         for i in range(len(x)):
-                            enc_str = world_tokenizer_encode(x[i], world_add_endoftext_token=world_add_endoftext_token)
+                            enc_str = world_tokenizer_encode(
+                                x[i],
+                                world_add_endoftext_token=world_add_endoftext_token,
+                                world_vocab_file=world_vocab_file,
+                                world_endoftext_token_id=world_endoftext_token_id,
+                            )
                             id_arr.append(enc_str)
                             type_arr.append([0] * len(enc_str))
                             mask_arr.append([1] * len(enc_str))
@@ -389,7 +395,12 @@ def prepare_data_static(
                         }
                     
                     # Else we encode the string and return it following the HF tokenizer format
-                    enc_str = world_tokenizer_encode(x, world_add_endoftext_token=world_add_endoftext_token)
+                    enc_str = world_tokenizer_encode(
+                        x,
+                        world_add_endoftext_token=world_add_endoftext_token,
+                        world_vocab_file=world_vocab_file,
+                        world_endoftext_token_id=world_endoftext_token_id,
+                    )
                     return {
                         'input_ids': enc_str,
                         'token_type_ids': [0] * len(enc_str),
@@ -690,10 +701,21 @@ def prepare_data_static(
     
         # Get the newline token
         endOfDoc_tokenSet = {
-            'input_ids': [[0]],
+            'input_ids': [[int(world_endoftext_token_id)]],
             'token_type_ids': [[0]],
             'attention_mask': [[1]],
         }
+
+        eod_token_id = int(world_endoftext_token_id)
+
+        def append_end_of_doc_if_missing(input_ids, token_type_ids, attention_mask):
+            if len(input_ids) > 0 and input_ids[-1] == eod_token_id:
+                return input_ids, token_type_ids, attention_mask
+            return (
+                input_ids + endOfDoc_tokenSet["input_ids"][0],
+                token_type_ids + endOfDoc_tokenSet["token_type_ids"][0],
+                attention_mask + endOfDoc_tokenSet["attention_mask"][0],
+            )
 
         # See if rechunking is needed, this is useful mostly for "text" based datasets
         # where we would need to split them into "digestable" context length sizes 
@@ -712,9 +734,14 @@ def prepare_data_static(
                 # Get the respective values and push them to the 
                 # raw value array, effectively merging the arrays together
                 # with the newline token in between
-                full_input_ids += x["input_ids"][i] + endOfDoc_tokenSet["input_ids"][0]
-                full_token_type_ids += x["token_type_ids"][i] + endOfDoc_tokenSet["token_type_ids"][0]
-                full_attention_mask += apply_data_prefix_skip_mask( x["attention_mask"][i] ) + endOfDoc_tokenSet["attention_mask"][0]
+                append_input_ids, append_token_type_ids, append_attention_mask = append_end_of_doc_if_missing(
+                    x["input_ids"][i],
+                    x["token_type_ids"][i],
+                    apply_data_prefix_skip_mask(x["attention_mask"][i]),
+                )
+                full_input_ids += append_input_ids
+                full_token_type_ids += append_token_type_ids
+                full_attention_mask += append_attention_mask
             
             # Total length, and sample count
             # note that thte "remainder" will be discarded
@@ -898,9 +925,14 @@ def prepare_data_static(
                             # Check if the sample can be merged
                             if existing_record_len + 1 + sample_len < current_set_chunk_size:
                                 # Merge the sample
-                                id_arr[k] += endOfDoc_tokenSet["input_ids"][0] + x["input_ids"][i]
-                                type_arr[k] += endOfDoc_tokenSet["token_type_ids"][0] + x["token_type_ids"][i]
-                                mask_arr[k] += endOfDoc_tokenSet["attention_mask"][0] + x["attention_mask"][i]
+                                if len(id_arr[k]) > 0 and id_arr[k][-1] != eod_token_id:
+                                    id_arr[k] += endOfDoc_tokenSet["input_ids"][0]
+                                    type_arr[k] += endOfDoc_tokenSet["token_type_ids"][0]
+                                    mask_arr[k] += endOfDoc_tokenSet["attention_mask"][0]
+
+                                id_arr[k] += x["input_ids"][i]
+                                type_arr[k] += x["token_type_ids"][i]
+                                mask_arr[k] += x["attention_mask"][i]
                                 sample_len_arr[k].append(sample_len)
                                 
                                 # Return that a merge has been done
@@ -950,8 +982,10 @@ def prepare_data_static(
 
         # =====================================================
                                         
-        # Remove the sample_length column, as it is no longer needed / causes problems down the line 
-        src_dataset['train'] = src_dataset['train'].remove_columns(["sample_length"])
+        # Remove the sample_length column, as it is no longer needed / causes problems down the line.
+        # Empty train splits may skip materializing the mapped column altogether.
+        if "sample_length" in src_dataset["train"].column_names:
+            src_dataset['train'] = src_dataset['train'].remove_columns(["sample_length"])
         
         # If an int value is used, it is interprated as document count
         # If a floating value (<1.0) is used, it is interprated as a percentage of the dataset
@@ -1050,11 +1084,11 @@ def prepare_data_static(
 # dataloader_collator_fn
 #
 # Dataloader collator for merging multiple dataset records together
-# we use token 0 for padding, with a learning mask value of 0
+# padding token id is configurable, with a learning mask value of 0
 #
 # Used to merge mini batches per gpu, and enforce blank token paddings
 #
-def dataloader_collator_fn(records, length_multiple=128):
+def dataloader_collator_fn(records, length_multiple=128, pad_token_id=0):
     # Get the maximum number of records 
     # (aka the batch size)
     records_len = len(records)
@@ -1082,8 +1116,12 @@ def dataloader_collator_fn(records, length_multiple=128):
     assert "token_type_ids" in first_row, "token_type_ids is not in the record"
     assert "attention_mask" in first_row, "attention_mask is not in the record"
 
-    # Create the output arrays, with the default 0 values (no learning mask)
-    out_input_ids = torch.zeros((records_len, input_ids_len), dtype=first_row["input_ids"].dtype)
+    # Create the output arrays with the configured pad token id and zero learning mask.
+    out_input_ids = torch.full(
+        (records_len, input_ids_len),
+        pad_token_id,
+        dtype=first_row["input_ids"].dtype,
+    )
     out_token_type_ids = torch.zeros((records_len, input_ids_len), dtype=first_row["token_type_ids"].dtype)
     out_attention_mask = torch.zeros((records_len, input_ids_len), dtype=first_row["attention_mask"].dtype)
     out_data_ctx_len = torch.zeros((records_len), dtype=torch.int32)
@@ -1568,9 +1606,10 @@ class RWKVDataModule(LightningDataModule):
         tokenizer: str = "world",
         autoTokenizer = None,
 
-        # Add <|endoftext|> string token to the world tokenizer, at index 0
-        # this was missing from the original world trie_tokenizer
+        # Optionally remap <|endoftext|> to a target token id for world tokenizer
         world_add_endoftext_token: bool = True,
+        world_vocab_file: str = "./rwkv_vocab_v20250609_compat.txt",
+        world_endoftext_token_id: int = 65532,
 
         # ---
         # HF dataset conversion helpers
@@ -1705,6 +1744,7 @@ class RWKVDataModule(LightningDataModule):
         self.sort_by_length = sort_by_length
         self.dataloader_swap_train_test_split = dataloader_swap_train_test_split
         self.skip_datapath_setup = skip_datapath_setup
+        self.world_endoftext_token_id = world_endoftext_token_id
 
         self._loaded_dataset = None
 
@@ -1800,7 +1840,11 @@ class RWKVDataModule(LightningDataModule):
 
         training_ctx_len = self.trainer.model.ctx_len
         def _train_dataloader_collator_fn(records):
-            return dataloader_collator_fn(records, length_multiple=training_ctx_len)
+            return dataloader_collator_fn(
+                records,
+                length_multiple=training_ctx_len,
+                pad_token_id=self.world_endoftext_token_id,
+            )
 
         _train_dataloader = CheckPointResumeSafeDataLoader(
             dataset, 
@@ -1845,7 +1889,11 @@ class RWKVDataModule(LightningDataModule):
             training_ctx_len = self.trainer.model.ctx_len
 
         def _val_dataloader_collator_fn(records):
-            return dataloader_collator_fn(records, length_multiple=training_ctx_len)
+            return dataloader_collator_fn(
+                records,
+                length_multiple=training_ctx_len,
+                pad_token_id=self.world_endoftext_token_id,
+            )
 
         return DataLoader(
             dataset, 

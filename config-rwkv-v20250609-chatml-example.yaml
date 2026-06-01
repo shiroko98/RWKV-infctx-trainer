@@ -1,0 +1,33 @@
+data:
+  data_path: /mnt/data/Datasets/RWKV-6/chatml_sft_v20250609
+  source: json
+  source_data_dir: /mnt/data/Datas/SFT_ChatML
+  test_split: 0.001
+  test_split_shuffle: true
+
+  tokenizer: world
+  world_vocab_file: "./rwkv_vocab_v20250609_compat.txt"
+  world_add_endoftext_token: true
+  world_endoftext_token_id: 65532
+
+  min_token_size: 5
+  max_token_size: 28671
+
+  conversation_format: 'sender'
+  conversation_key: 'messages'
+  conversation_input_key_map: {'content': "<|im_start|>{sender}: "}
+  conversation_sender_key: 'role'
+  conversation_sender_value_map: {'system': 'System', 'user': 'User', 'assistant': 'Assistant'}
+  conversation_sender_mask: {'system': false, 'user': false, 'assistant': true}
+  conversation_sender_suffix: {'system': "<|im_end|>\n", 'user': "<|im_end|>\n", 'assistant': "<|im_end|>\n"}
+  conversation_end_of_conversation: "<|endoftext|>"
+
+  text_rechunk_size: -1
+  text_rechunk_force: False
+  text_rechunk_auto: False
+
+  packing_enable: True
+  packing_batchsize: 32768
+  packing_chunksize: 4096
+  packing_min_ctx_len: 28672
+  packing_in_sequence: false

@@ -1575,7 +1575,7 @@ class SimpleRWKV():
         elif vocab_size == 65536:
             # Use the world tokenizer
             from .dataflow.trie_tokenizer import MT_TRIE_TOKENIZER
-            world_tokenizer = MT_TRIE_TOKENIZER(os.path.join(SCRIPT_DIR, "./dataflow/rwkv_vocab_v20230424.txt"))
+            world_tokenizer = MT_TRIE_TOKENIZER(os.path.join(SCRIPT_DIR, "./dataflow/rwkv_vocab_v20250609_compat.txt"))
             self.worldTokenizer = world_tokenizer
         else:
             raise NotImplementedError(f"Unsupported vocab size ({vocab_size}) - custom tokenizer not supported")

@@ -51,7 +51,7 @@ class TRIE:
         return ret
 
 class TRIE_TOKENIZER():
-    def __init__(self, file_name, add_endoftext_token=True):
+    def __init__(self, file_name, add_endoftext_token=True, endoftext_token_id=65532):
         self.vocab_size = 65536
         self.idx2token = {}
         sorted = [] # must be already sorted
@@ -66,9 +66,9 @@ class TRIE_TOKENIZER():
             sorted += [x]
             self.idx2token[idx] = x
         
-        # Add the <|endoftext|> token overwrite
+        # Optionally remap <|endoftext|> to a target token id.
         if add_endoftext_token:
-            self.idx2token[0] = b'<|endoftext|>'
+            self.idx2token[endoftext_token_id] = b'<|endoftext|>'
         
         self.token2idx = {}
         for k,v in self.idx2token.items():
@@ -123,24 +123,47 @@ import os
 DATAFLOW_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # We use this in global, easier for HF to handle for arrow functions ??
-WORLD_TOKENIZER_WITH_EOT = None
-WORLD_TOKENIZER_NO_EOT = None
+WORLD_TOKENIZER_WITH_EOT = {}
+WORLD_TOKENIZER_NO_EOT = {}
 
 # Setup the local world tokenizer if needed and return it
-def get_world_tokenizer(world_add_endoftext_token=True):
+def get_world_tokenizer(
+    world_add_endoftext_token=True,
+    world_vocab_file="./rwkv_vocab_v20250609_compat.txt",
+    world_endoftext_token_id=65532,
+):
     global WORLD_TOKENIZER_WITH_EOT, WORLD_TOKENIZER_NO_EOT
     if world_add_endoftext_token:
-        if WORLD_TOKENIZER_WITH_EOT is None:
-            WORLD_TOKENIZER_WITH_EOT = TRIE_TOKENIZER(os.path.join(DATAFLOW_DIR, "./rwkv_vocab_v20230424.txt"), add_endoftext_token=True)
-        return WORLD_TOKENIZER_WITH_EOT
+        cache_key = (world_vocab_file, world_endoftext_token_id)
+        if cache_key not in WORLD_TOKENIZER_WITH_EOT:
+            WORLD_TOKENIZER_WITH_EOT[cache_key] = TRIE_TOKENIZER(
+                os.path.join(DATAFLOW_DIR, world_vocab_file),
+                add_endoftext_token=True,
+                endoftext_token_id=world_endoftext_token_id,
+            )
+        return WORLD_TOKENIZER_WITH_EOT[cache_key]
     else:
-        if WORLD_TOKENIZER_NO_EOT is None:
-            WORLD_TOKENIZER_NO_EOT = TRIE_TOKENIZER(os.path.join(DATAFLOW_DIR, "./rwkv_vocab_v20230424.txt"), add_endoftext_token=False)
-        return WORLD_TOKENIZER_NO_EOT
+        cache_key = (world_vocab_file, world_endoftext_token_id)
+        if cache_key not in WORLD_TOKENIZER_NO_EOT:
+            WORLD_TOKENIZER_NO_EOT[cache_key] = TRIE_TOKENIZER(
+                os.path.join(DATAFLOW_DIR, world_vocab_file),
+                add_endoftext_token=False,
+                endoftext_token_id=world_endoftext_token_id,
+            )
+        return WORLD_TOKENIZER_NO_EOT[cache_key]
 
 # Provide a global function for the world tokenizer
-def world_tokenizer_encode(src, world_add_endoftext_token=True):
-    return get_world_tokenizer(world_add_endoftext_token=world_add_endoftext_token).encode(src)
+def world_tokenizer_encode(
+    src,
+    world_add_endoftext_token=True,
+    world_vocab_file="./rwkv_vocab_v20250609_compat.txt",
+    world_endoftext_token_id=65532,
+):
+    return get_world_tokenizer(
+        world_add_endoftext_token=world_add_endoftext_token,
+        world_vocab_file=world_vocab_file,
+        world_endoftext_token_id=world_endoftext_token_id,
+    ).encode(src)
 
 ########################################################################################################
 # Tensor specific tokenizer

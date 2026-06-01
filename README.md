@@ -7,6 +7,165 @@ RWKV trainer with
 - deepspeed 3
 - HF dataset integration
 
+## Branch guide
+
+This repository now has multiple workflow branches for different RWKV world vocab setups.
+
+If you are reading this on branch `rwkv-vocab-v20250609`, this branch is the RWKV-v6 ChatML / SFT workflow built around the `rwkv_vocab_v20250609` special-token design, but using a compatibility vocab file that preserves the old text-format trie tokenizer file layout.
+
+The main practical branches are:
+
+- `rwkv-vocab-v20230424`
+  - Uses `rwkv_vocab_v20230424.txt`
+  - Uses the legacy world-vocab convention where `EOD/PAD = 0`
+  - Best if you want to stay fully aligned with older RWKV world-vocab training setups
+- `rwkv-vocab-v20250609`
+  - Uses `rwkv_vocab_v20250609_compat.txt`
+  - Uses ChatML-style special tokens:
+    - `<|im_start|>` = `65530`
+    - `<|im_end|>` = `65531`
+    - `<|endoftext|>` = `65532`
+  - Uses `EOD = PAD = 65532`
+  - Intended for ChatML-style SFT data construction and packing
+
+Important: this branch does not use the raw bytes-format `rwkv_vocab_v20250609.txt` directly. Instead it uses:
+
+- [RWKV-v6/src/dataflow/rwkv_vocab_v20250609_compat.txt](/D:/fsdownload/RWKV-infctx-trainer-dev/RWKV-v6/src/dataflow/rwkv_vocab_v20250609_compat.txt)
+
+That file was created by copying the old `rwkv_vocab_v20230424.txt` text format and appending the 3 new ChatML tokens, so it remains compatible with the existing trie tokenizer loader while still recognizing the new special tokens correctly.
+
+## This branch changes
+
+Compared with the old-vocab branch and the earlier default behavior, this branch changes the following:
+
+- Default world vocab for the new workflow is `./rwkv_vocab_v20250609_compat.txt`
+- Default world `endoftext` token id for this workflow is `65532`
+- `SimpleRWKV` decode/inference path for `vocab_size == 65536` now uses the compat vocab file
+- `preload_datapath.py` was wrapped in `main()` and guarded with `if __name__ == "__main__": freeze_support(); main()`
+  - This fixes Windows local preload failure caused by `datasets` multiprocessing under spawn mode
+  - This does not change Linux behavior in a harmful way
+- Dataset packing now inserts `<|endoftext|>` between packed samples only when needed
+  - If a sample already ends with `<|endoftext|>`, it will not insert a duplicate separator
+- Dataloader padding now uses the configured pad token id instead of hardcoded token `0`
+  - On this branch that means padding is also `65532`
+- Added regression tests for tokenizer compatibility, ChatML formatting, packing, padding, dataloader wiring, and preload entrypoint behavior
+
+## Data format on this branch
+
+This branch is designed for ChatML-like SFT data such as:
+
+```text
+<|im_start|>System: You are a helpful assistant.<|im_end|>
+<|im_start|>User: hello<|im_end|>
+<|im_start|>Assistant: hi<|im_end|>
+<|endoftext|>
+```
+
+The current intended behavior is:
+
+- `system` and `user` content are masked out from loss by default
+- `assistant` content is learned
+- role prefixes such as `<|im_start|>User: ` are kept in the sequence
+- each turn suffix is usually `<|im_end|>\n`
+- each sample ends with `<|endoftext|>`
+- when multiple samples are packed together, sample boundaries are separated by a single `<|endoftext|>`
+
+In other words, the branch assumes:
+
+- stop / boundary token: `<|endoftext|>`
+- pack separator: `<|endoftext|>`
+- pad token: `<|endoftext|>`
+
+## Recommended files on this branch
+
+Use these files as the branch reference:
+
+- Example config: [config-rwkv-v20250609-chatml-example.yaml](/D:/fsdownload/RWKV-infctx-trainer-dev/config-rwkv-v20250609-chatml-example.yaml)
+- Compat vocab: [RWKV-v6/src/dataflow/rwkv_vocab_v20250609_compat.txt](/D:/fsdownload/RWKV-infctx-trainer-dev/RWKV-v6/src/dataflow/rwkv_vocab_v20250609_compat.txt)
+- Data pipeline: [RWKV-v6/src/data.py](/D:/fsdownload/RWKV-infctx-trainer-dev/RWKV-v6/src/data.py)
+- World tokenizer: [RWKV-v6/src/dataflow/trie_tokenizer.py](/D:/fsdownload/RWKV-infctx-trainer-dev/RWKV-v6/src/dataflow/trie_tokenizer.py)
+- Preload entrypoint: [RWKV-v6/preload_datapath.py](/D:/fsdownload/RWKV-infctx-trainer-dev/RWKV-v6/preload_datapath.py)
+
+## Recommended workflow for this branch
+
+Use the `RWKV-v6` directory for this branch workflow.
+
+### 1. Prepare config
+
+Start from:
+
+- [config-rwkv-v20250609-chatml-example.yaml](/D:/fsdownload/RWKV-infctx-trainer-dev/config-rwkv-v20250609-chatml-example.yaml)
+
+Key settings on this branch are:
+
+- `tokenizer: world`
+- `world_vocab_file: "./rwkv_vocab_v20250609_compat.txt"`
+- `world_add_endoftext_token: true`
+- `world_endoftext_token_id: 65532`
+- `conversation_format: 'sender'`
+- `conversation_input_key_map: {'content': "<|im_start|>{sender}: "}`
+- `conversation_sender_suffix: {'system': "<|im_end|>\n", 'user': "<|im_end|>\n", 'assistant': "<|im_end|>\n"}`
+- `conversation_end_of_conversation: "<|endoftext|>"`
+- `packing_enable: True`
+
+### 2. Preload dataset
+
+From `RWKV-v6`:
+
+```sh
+python3 preload_datapath.py ../config-rwkv-v20250609-chatml-example.yaml
+```
+
+Linux is still the recommended training environment.
+
+Windows note:
+
+- full DeepSpeed training is still not the target environment
+- but local `preload_datapath.py` testing now works after the `freeze_support()` fix
+
+### 3. Train
+
+From `RWKV-v6`:
+
+```sh
+python3 lightning_trainer.py fit -c ../config-rwkv-v20250609-chatml-example.yaml
+```
+
+### 4. Validate the branch test coverage
+
+From repository root:
+
+```sh
+python -m pytest tests
+```
+
+Useful coverage command:
+
+```sh
+python -m pytest tests --cov=src.data --cov=src.dataflow.trie_tokenizer --cov=preload_datapath --cov=src.model --cov-report=term-missing
+```
+
+Current status for this branch work:
+
+- full test result: `14 passed`
+- changed-line coverage for the branch modifications: `100%`
+- overall file coverage is intentionally lower because `src.model.py` and `src.data.py` contain large amounts of legacy code outside this branch's modified surface area
+
+## Which branch should I use?
+
+Use `rwkv-vocab-v20230424` if:
+
+- you want the older RWKV world vocab behavior
+- you want `EOD/PAD = 0`
+- your existing datasets and checkpoints already assume the old world vocab setup
+
+Use `rwkv-vocab-v20250609` if:
+
+- you want ChatML-style SFT formatting
+- you want `<|im_start|> / <|im_end|> / <|endoftext|>` as real special tokens
+- you want packing and padding to respect the new `<|endoftext|> = 65532` boundary convention
+- you want the compatibility-vocab approach without relying on the raw bytes-format vocab file
+
 With this implementation you can train on arbitrarily long context within (near) constant VRAM consumption; this increasing should be, about 2MB per 1024/2048 tokens (depending on your chosen `ctx_len`, with RWKV 7B as an example) in the training sample, which will enable training on sequences over 1M tokens.
 
 The training code is by the way tremendously refactored into using PyTorch 2.0, Lightning 2.0 and DeepSpeed 2.0, and the starting script now relies on LightningCLI so you will see the [config-example.yaml](RWKV-v4neo/config-example.yaml) containing all the switches, mostly standard ones that Lightning processes by itself. And new ones for RWKV and the dataset parser.
